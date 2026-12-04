@@ -1,3 +1,4 @@
+![CI](https://github.com/hvocr/sidequeue/actions/workflows/ci.yml/badge.svg)
 # sidequeue
 
 Durable background job queue on PostgreSQL. No Redis required.
