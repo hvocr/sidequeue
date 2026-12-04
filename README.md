@@ -1,26 +1,13 @@
 # sidequeue
 
-A durable background job queue that runs entirely on PostgreSQL.
-No Redis. No RabbitMQ. No extra infra.
+Durable background job queue on PostgreSQL. No Redis required.
 
-## Why
+Workers claim jobs with `SELECT ... FOR UPDATE SKIP LOCKED`. N concurrent
+workers get N distinct jobs, zero contention, no broker.
 
-Most apps reach for Redis or RabbitMQ the moment they need background jobs.
-That means a second datastore to run, secure, and pay for — and it breaks
-transactionality: you can save a user and *lose* the "send welcome email" job
-if the enqueue call fails.
+Quickstart:
+  export DATABASE_URL="postgres://sidequeue:sidequeue@127.0.0.1:5432/sidequeue?sslmode=disable"
+  go run ./cmd/demo enqueue
+  go run ./cmd/demo work
 
-sidequeue's thesis: **your existing relational database is already a good
-enough job queue.** Enqueue jobs in the *same transaction* as your business
-data. Either both succeed, or neither does.
-
-## How it works
-
-Concurrent workers claim jobs with:
-
-```sql
-SELECT id FROM jobs
-WHERE status = 'pending' AND run_at <= NOW()
-ORDER BY priority DESC, run_at
-LIMIT 1
-FOR UPDATE SKIP LOCKED;
+License: MIT
