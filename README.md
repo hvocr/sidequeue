@@ -29,4 +29,28 @@ threads. On a larger machine the curve would extend further before plateauing.
 The point is the shape: `SKIP LOCKED` eliminates worker contention, so
 throughput is limited by hardware, not by the claim query.
 
+## Metrics
+
+The worker exposes Prometheus metrics on `:9090`:
+
+```bash
+go run ./cmd/demo work &
+curl -s localhost:9090/metrics | grep sidequeue_
+
+Metrics exposed:
+
+sidequeue_jobs_enqueued_total (counter) — labels: queue, kind
+
+sidequeue_jobs_claimed_total (counter) — labels: queue
+
+sidequeue_jobs_completed_total (counter) — labels: queue, kind
+
+sidequeue_jobs_failed_total (counter) — labels: queue, kind, dead
+
+sidequeue_job_duration_seconds (histogram) — labels: queue, kind
+
+sidequeue_jobs_inflight (gauge) — labels: queue
+
+/healthz returns 200 when the process is up. Metrics are per-process.
+
 License: MIT

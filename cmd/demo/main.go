@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"sidequeue/internal/queue"
 )
@@ -39,6 +41,7 @@ func main() {
 	must(err)
 
 	store := queue.NewStore(pool)
+	metrics := queue.NewMetrics()
 
 	cmd := "work"
 	if len(os.Args) > 1 {
@@ -47,9 +50,9 @@ func main() {
 
 	switch cmd {
 	case "enqueue":
-		runEnqueue(ctx, store)
+		runEnqueue(ctx, store, metrics)
 	case "work":
-		runWorker(ctx, store)
+		runWorker(ctx, store, metrics)
 	case "stats", "retry", "dead":
 		runCLI(ctx, store, os.Args)
 	default:
@@ -58,38 +61,39 @@ func main() {
 	}
 }
 
-func runEnqueue(ctx context.Context, store *queue.Store) {
+func runEnqueue(ctx context.Context, store *queue.Store, metrics *queue.Metrics) {
+	enqueue := func(opts queue.EnqueueOptions) int64 {
+		id, err := store.Enqueue(ctx, opts)
+		must(err)
+		metrics.Enqueued.WithLabelValues(opts.Queue, opts.Kind).Inc()
+		return id
+	}
+
 	for i := 0; i < 20; i++ {
-		id, err := store.Enqueue(ctx, queue.EnqueueOptions{
+		enqueue(queue.EnqueueOptions{
 			Kind:    "send_welcome_email",
 			Payload: map[string]any{"email": fmt.Sprintf("user%d@example.com", i)},
 		})
-		must(err)
-		slog.Info("enqueued", "kind", "send_welcome_email", "id", id)
 	}
 	for i := 0; i < 10; i++ {
-		id, err := store.Enqueue(ctx, queue.EnqueueOptions{
+		enqueue(queue.EnqueueOptions{
 			Kind:        "flaky_task",
 			Payload:     map[string]any{"n": i},
 			MaxAttempts: 3,
 		})
-		must(err)
-		slog.Info("enqueued", "kind", "flaky_task", "id", id)
 	}
-	id1, err := store.Enqueue(ctx, queue.EnqueueOptions{
+	id1 := enqueue(queue.EnqueueOptions{
 		Kind: "send_welcome_email", Payload: map[string]any{"email": "dupe@example.com"},
 		IdempotencyKey: "welcome:dupe@example.com",
 	})
-	must(err)
-	id2, err := store.Enqueue(ctx, queue.EnqueueOptions{
+	id2 := enqueue(queue.EnqueueOptions{
 		Kind: "send_welcome_email", Payload: map[string]any{"email": "dupe@example.com"},
 		IdempotencyKey: "welcome:dupe@example.com",
 	})
-	must(err)
 	slog.Info("idempotency check", "first_id", id1, "second_id", id2, "same", id1 == id2)
 }
 
-func runWorker(ctx context.Context, store *queue.Store) {
+func runWorker(ctx context.Context, store *queue.Store, metrics *queue.Metrics) {
 	reg := queue.NewRegistry()
 
 	reg.Register("send_welcome_email", func(ctx context.Context, payload []byte) error {
@@ -113,8 +117,30 @@ func runWorker(ctx context.Context, store *queue.Store) {
 	worker := queue.NewWorker(store, reg, queue.WorkerConfig{
 		Queues:      []string{"default"},
 		Concurrency: 4,
+		Metrics:     metrics,
 	})
 
+	// Metrics HTTP server on :9090. Prometheus scrapes GET /metrics.
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", promhttp.Handler())
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	srv := &http.Server{Addr: ":9090", Handler: mux}
+	go func() {
+		slog.Info("metrics server listening", "addr", "http://localhost:9090/metrics")
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("metrics server", "err", err)
+		}
+	}()
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
+
+	// Stale-job sweeper.
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
@@ -133,6 +159,7 @@ func runWorker(ctx context.Context, store *queue.Store) {
 		}
 	}()
 
+	// Stats to stdout.
 	go func() {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()

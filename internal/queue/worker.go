@@ -16,12 +16,14 @@ type WorkerConfig struct {
 	PollInterval   time.Duration
 	HandlerTimeout time.Duration
 	WorkerID       string
+	Metrics        *Metrics // optional; nil disables metrics
 }
 
 type Worker struct {
 	store    *Store
 	registry *Registry
 	cfg      WorkerConfig
+	metrics  *Metrics
 }
 
 func NewWorker(store *Store, registry *Registry, cfg WorkerConfig) *Worker {
@@ -40,7 +42,7 @@ func NewWorker(store *Store, registry *Registry, cfg WorkerConfig) *Worker {
 	if cfg.WorkerID == "" {
 		cfg.WorkerID = fmt.Sprintf("worker-%d", rand.Intn(10000))
 	}
-	return &Worker{store: store, registry: registry, cfg: cfg}
+	return &Worker{store: store, registry: registry, cfg: cfg, metrics: cfg.Metrics}
 }
 
 func (w *Worker) Run(ctx context.Context) {
@@ -80,6 +82,9 @@ func (w *Worker) loop(ctx context.Context, slot int) {
 			continue
 		}
 
+		if w.metrics != nil {
+			w.metrics.Claimed.WithLabelValues(job.Queue).Inc()
+		}
 		w.execute(ctx, job)
 	}
 }
@@ -88,11 +93,18 @@ func (w *Worker) execute(ctx context.Context, job *Job) {
 	log := slog.With("job_id", job.ID, "kind", job.Kind, "attempt", job.Attempts)
 	log.Info("job started")
 
+	if w.metrics != nil {
+		w.metrics.Inflight.WithLabelValues(job.Queue).Inc()
+		defer w.metrics.Inflight.WithLabelValues(job.Queue).Dec()
+	}
+
+	start := time.Now()
+
 	handler, ok := w.registry.Lookup(job.Kind)
 	if !ok {
 		err := fmt.Errorf("no handler registered for kind %q", job.Kind)
 		log.Error("job unhandled", "err", err)
-		w.record(job, err)
+		w.record(job, err, start)
 		return
 	}
 
@@ -100,23 +112,41 @@ func (w *Worker) execute(ctx context.Context, job *Job) {
 	defer cancel()
 
 	err := handler(runCtx, job.Payload)
-	w.record(job, err)
+	w.record(job, err, start)
 }
 
-func (w *Worker) record(job *Job, jobErr error) {
+func (w *Worker) record(job *Job, jobErr error, start time.Time) {
 	ctx := context.WithoutCancel(context.Background())
+
+	if w.metrics != nil {
+		w.metrics.Duration.WithLabelValues(job.Queue, job.Kind).Observe(time.Since(start).Seconds())
+	}
+
 	if jobErr == nil {
 		if err := w.store.Complete(ctx, job.ID); err != nil {
 			slog.Error("complete failed", "job_id", job.ID, "err", err)
 			return
 		}
+		if w.metrics != nil {
+			w.metrics.Done.WithLabelValues(job.Queue, job.Kind).Inc()
+		}
 		slog.Info("job completed", "job_id", job.ID, "kind", job.Kind)
 		return
 	}
+
 	if err := w.store.Fail(ctx, job, jobErr); err != nil {
 		slog.Error("fail-record failed", "job_id", job.ID, "err", err)
 		return
 	}
+
+	if w.metrics != nil {
+		dead := "false"
+		if job.Attempts >= job.MaxAttempts {
+			dead = "true"
+		}
+		w.metrics.Failed.WithLabelValues(job.Queue, job.Kind, dead).Inc()
+	}
+
 	slog.Warn("job failed", "job_id", job.ID, "kind", job.Kind,
 		"attempt", job.Attempts, "max", job.MaxAttempts, "err", jobErr)
 }
