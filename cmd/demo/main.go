@@ -50,10 +50,10 @@ func main() {
 		runEnqueue(ctx, store)
 	case "work":
 		runWorker(ctx, store)
-	case "stats":
-		printStats(ctx, store)
+	case "stats", "retry", "dead":
+		runCLI(ctx, store, os.Args)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: %s [enqueue|work|stats]\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "usage: %s [enqueue|work|stats|retry <id>|dead]\n", os.Args[0])
 		os.Exit(1)
 	}
 }

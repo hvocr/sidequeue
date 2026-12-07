@@ -196,3 +196,53 @@ func (s *Store) Stats(ctx context.Context) ([]Stat, error) {
 	}
 	return out, rows.Err()
 }
+
+// Retry resets a job to pending so a worker will pick it up again.
+func (s *Store) Retry(ctx context.Context, id int64) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE jobs
+		SET status = 'pending', attempts = 0, run_at = NOW(),
+		    last_error = NULL, locked_at = NULL, locked_by = NULL
+		WHERE id = $1 AND status IN ('dead', 'completed')
+	`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("job %d not found or already pending/running", id)
+	}
+	return nil
+}
+
+// DeadJob is a row from the dead-letter queue.
+type DeadJob struct {
+	ID        int64
+	Kind      string
+	Attempts  int
+	LastError string
+}
+
+// ListDead returns the most recent dead jobs, newest first.
+func (s *Store) ListDead(ctx context.Context, limit int) ([]DeadJob, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, kind, attempts, COALESCE(last_error, '')
+		FROM jobs
+		WHERE status = 'dead'
+		ORDER BY finished_at DESC NULLS LAST
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []DeadJob
+	for rows.Next() {
+		var d DeadJob
+		if err := rows.Scan(&d.ID, &d.Kind, &d.Attempts, &d.LastError); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
