@@ -1,20 +1,76 @@
 ![CI](https://github.com/hvocr/sidequeue/actions/workflows/ci.yml/badge.svg)
+
 # sidequeue
 
-Durable background job queue on PostgreSQL. No Redis required.
+A durable background job queue on PostgreSQL. No Redis, no RabbitMQ, no extra infra.
 
-Workers claim jobs with `SELECT ... FOR UPDATE SKIP LOCKED`. N concurrent
-workers get N distinct jobs, zero contention, no broker.
+## Why
 
-Quickstart:
-  export DATABASE_URL="postgres://sidequeue:sidequeue@127.0.0.1:5432/sidequeue?sslmode=disable"
-  go run ./cmd/demo enqueue
-  go run ./cmd/demo work
+Most apps reach for Redis the moment they need background jobs. That means a
+second datastore to run, secure, and pay for — and it breaks transactionality:
+you can save a user and *lose* the "send welcome email" job if the enqueue
+call fails.
+
+sidequeue's thesis: **your existing relational database is already a good
+enough job queue.** Enqueue jobs in the same transaction as your business
+data. Either both succeed, or neither does.
+
+## How it works
+
+Workers claim jobs with `SELECT ... FOR UPDATE SKIP LOCKED`. `FOR UPDATE`
+locks the row; `SKIP LOCKED` tells other workers to skip past it instead of
+waiting. N concurrent workers get N distinct jobs, zero contention, no broker.
+
+Proven by `TestClaimExactlyOnce`: 32 goroutines race 200 jobs, every job
+claimed exactly once, under Go's race detector.
+
+## Quickstart
+export DATABASE_URL="postgres://sidequeue:sidequeue@127.0.0.1:5432/sidequeue?sslmode=disable"
+go run ./cmd/demo enqueue
+go run ./cmd/demo work
+
+text
+
+## CLI
+
+Inspect and operate the queue without writing SQL:
+go run ./cmd/demo stats # queue depth by status
+go run ./cmd/demo dead # list dead-letter jobs
+go run ./cmd/demo retry 42 # requeue a dead job by ID
+
+text
+
+## Guarantees
+
+- At-least-once delivery (handlers should be idempotent)
+- Retries with exponential backoff + jitter
+- Dead-letter state for exhausted jobs
+- Stale-worker recovery sweeper
+- Idempotent enqueue via unique key
+
+## Metrics
+
+The worker exposes Prometheus metrics on `:9090`:
+go run ./cmd/demo work &
+curl -s localhost:9090/metrics | grep sidequeue_
+
+text
+
+Exposed:
+
+- `sidequeue_jobs_enqueued_total` (counter) — `queue`, `kind`
+- `sidequeue_jobs_claimed_total` (counter) — `queue`
+- `sidequeue_jobs_completed_total` (counter) — `queue`, `kind`
+- `sidequeue_jobs_failed_total` (counter) — `queue`, `kind`, `dead`
+- `sidequeue_job_duration_seconds` (histogram) — `queue`, `kind`
+- `sidequeue_jobs_inflight` (gauge) — `queue`
+
+`/healthz` returns 200 when the process is up. Metrics are per-process.
 
 ## Benchmarks
 
-Measured with `go test ./internal/queue -bench=ClaimThroughput -benchtime=10s -run='^$'`
-on an Intel i5-10300H (4 cores / 8 threads) running Postgres 16 locally.
+`go test ./internal/queue -bench=ClaimThroughput -benchtime=10s -run='^$'`
+on an Intel i5-10300H (4 cores / 8 threads), Postgres 16 local.
 
 | Workers | Claims/sec |
 |---------|------------|
@@ -23,34 +79,17 @@ on an Intel i5-10300H (4 cores / 8 threads) running Postgres 16 locally.
 | 16      | 1,488      |
 | 32      | 1,301      |
 
-Throughput scales near-linearly from 1 to 16 workers, then drops at 32 as
-goroutines and Postgres connections oversubscribe the 8 available hardware
-threads. On a larger machine the curve would extend further before plateauing.
-The point is the shape: `SKIP LOCKED` eliminates worker contention, so
-throughput is limited by hardware, not by the claim query.
+Scales near-linearly 1→16 workers, drops at 32 as goroutines and Postgres
+connections oversubscribe the 8 hardware threads. The shape is the point:
+`SKIP LOCKED` eliminates worker contention, so throughput is limited by
+hardware, not by the claim query.
 
-## Metrics
+## Design
 
-The worker exposes Prometheus metrics on `:9090`:
+See `DESIGN.md` for the trade-offs: polling vs `LISTEN/NOTIFY`,
+at-least-once vs exactly-once, visibility-timeout recovery, and the
+one-statement `CTE+UPDATE` claim.
 
-```bash
-go run ./cmd/demo work &
-curl -s localhost:9090/metrics | grep sidequeue_
+## License
 
-Metrics exposed:
-
-sidequeue_jobs_enqueued_total (counter) — labels: queue, kind
-
-sidequeue_jobs_claimed_total (counter) — labels: queue
-
-sidequeue_jobs_completed_total (counter) — labels: queue, kind
-
-sidequeue_jobs_failed_total (counter) — labels: queue, kind, dead
-
-sidequeue_job_duration_seconds (histogram) — labels: queue, kind
-
-sidequeue_jobs_inflight (gauge) — labels: queue
-
-/healthz returns 200 when the process is up. Metrics are per-process.
-
-License: MIT
+MIT
