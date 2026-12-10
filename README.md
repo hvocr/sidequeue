@@ -26,8 +26,23 @@ claimed exactly once, under Go's race detector.
 
 ## Install
 
-```bash
-go get github.com/hvocr/sidequeue/pkg/queue
+    go get github.com/hvocr/sidequeue/pkg/queue
+
+Then in your app:
+
+    import "github.com/hvocr/sidequeue/pkg/queue"
+
+    pool, _ := pgxpool.New(ctx, dsn)
+    queue.Migrate(ctx, pool)   // creates the jobs table; idempotent
+
+    store := queue.NewStore(pool)
+    store.Enqueue(ctx, queue.EnqueueOptions{Kind: "send_email", Payload: myEmail})
+
+    reg := queue.NewRegistry()
+    reg.Register("send_email", myHandler)
+    queue.NewWorker(store, reg, queue.WorkerConfig{}).Run(ctx)
+
+See [examples/basic](examples/basic/main.go) for a runnable 40-line version.
 
 ## Quickstart
 export DATABASE_URL="postgres://sidequeue:sidequeue@127.0.0.1:5432/sidequeue?sslmode=disable"
