@@ -24,6 +24,11 @@ waiting. N concurrent workers get N distinct jobs, zero contention, no broker.
 Proven by `TestClaimExactlyOnce`: 32 goroutines race 200 jobs, every job
 claimed exactly once, under Go's race detector.
 
+## Install
+
+```bash
+go get github.com/hvocr/sidequeue/pkg/queue
+
 ## Quickstart
 export DATABASE_URL="postgres://sidequeue:sidequeue@127.0.0.1:5432/sidequeue?sslmode=disable"
 go run ./cmd/demo enqueue
