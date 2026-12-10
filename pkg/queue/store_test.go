@@ -26,12 +26,8 @@ func testPool(t *testing.T) *pgxpool.Pool {
 	}
 	t.Cleanup(pool.Close)
 
-	schema, err := os.ReadFile("../../migrations/001_init.sql")
-	if err != nil {
-		t.Fatalf("read schema: %v", err)
-	}
-	if _, err := pool.Exec(ctx, string(schema)); err != nil {
-		t.Fatalf("apply schema: %v", err)
+		if err := queue.Migrate(ctx, pool); err != nil {
+		t.Fatalf("migrate: %v", err)
 	}
 	if _, err := pool.Exec(ctx, "TRUNCATE jobs RESTART IDENTITY"); err != nil {
 		t.Fatalf("truncate: %v", err)

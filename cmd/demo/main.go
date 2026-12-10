@@ -35,10 +35,7 @@ func main() {
 	defer pool.Close()
 	must(pool.Ping(ctx))
 
-	schema, err := os.ReadFile("migrations/001_init.sql")
-	must(err)
-	_, err = pool.Exec(ctx, string(schema))
-	must(err)
+	must(queue.Migrate(ctx, pool))
 
 	store := queue.NewStore(pool)
 	metrics := queue.NewMetrics()
