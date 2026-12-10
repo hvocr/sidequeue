@@ -46,17 +46,17 @@ See [examples/basic](examples/basic/main.go) for a runnable 40-line version.
 
 ## Quickstart
 export DATABASE_URL="postgres://sidequeue:sidequeue@127.0.0.1:5432/sidequeue?sslmode=disable"
-go run ./cmd/demo enqueue
-go run ./cmd/demo work
+go run ./cmd/sidequeue enqueue
+go run ./cmd/sidequeue work
 
 text
 
 ## CLI
 
 Inspect and operate the queue without writing SQL:
-go run ./cmd/demo stats # queue depth by status
-go run ./cmd/demo dead # list dead-letter jobs
-go run ./cmd/demo retry 42 # requeue a dead job by ID
+go run ./cmd/sidequeue stats # queue depth by status
+go run ./cmd/sidequeue dead # list dead-letter jobs
+go run ./cmd/sidequeue retry 42 # requeue a dead job by ID
 
 text
 
@@ -71,7 +71,7 @@ text
 ## Metrics
 
 The worker exposes Prometheus metrics on `:9090`:
-go run ./cmd/demo work &
+go run ./cmd/sidequeue work &
 curl -s localhost:9090/metrics | grep sidequeue_
 
 text
