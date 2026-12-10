@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"sidequeue/internal/queue"
+	"github.com/hvocr/sidequeue/pkg/queue"
 )
 
 func main() {

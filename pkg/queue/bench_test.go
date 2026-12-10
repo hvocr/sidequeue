@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"sidequeue/internal/queue"
+	"github.com/hvocr/sidequeue/pkg/queue"
 )
 
 // BenchmarkClaimThroughput measures jobs/sec at different worker counts.

@@ -1,4 +1,4 @@
-module sidequeue
+module github.com/hvocr/sidequeue
 
 go 1.26.0
 

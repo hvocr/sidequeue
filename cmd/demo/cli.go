@@ -7,7 +7,7 @@ import (
 	"os"
 	"strconv"
 
-	"sidequeue/internal/queue"
+	"github.com/hvocr/sidequeue/pkg/queue"
 )
 
 func runCLI(ctx context.Context, store *queue.Store, args []string) {
