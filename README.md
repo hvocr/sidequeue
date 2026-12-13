@@ -45,6 +45,7 @@ Then in your app:
 See [examples/basic](examples/basic/main.go) for a runnable 40-line version.
 
 ## Quickstart
+docker compose up -d
 export DATABASE_URL="postgres://sidequeue:sidequeue@127.0.0.1:5432/sidequeue?sslmode=disable"
 go run ./cmd/sidequeue enqueue
 go run ./cmd/sidequeue work
