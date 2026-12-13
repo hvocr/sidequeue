@@ -40,10 +40,11 @@ func main() {
 	store := queue.NewStore(pool)
 	metrics := queue.NewMetrics()
 
-	cmd := "work"
-	if len(os.Args) > 1 {
-		cmd = os.Args[1]
+	if len(os.Args) < 2 {
+		fmt.Fprintf(os.Stderr, "usage: %s <enqueue|work|stats|retry <id>|dead>\n", os.Args[0])
+		os.Exit(1)
 	}
+	cmd := os.Args[1]
 
 	switch cmd {
 	case "enqueue":
