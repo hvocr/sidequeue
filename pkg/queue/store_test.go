@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"errors"
 	"testing"
 	"time"
 
@@ -114,5 +115,81 @@ func TestIdempotencyKey(t *testing.T) {
 	}
 	if id1 != id2 {
 		t.Fatalf("idempotency broken: first=%d second=%d", id1, id2)
+	}
+}
+// TestFailRetryThenDead walks a single job through its full failure lifecycle:
+// claim → fail (retries, backoff) → claim → fail (dead-letter).
+func TestFailRetryThenDead(t *testing.T) {
+	pool := testPool(t)
+	store := queue.NewStore(pool)
+	ctx := context.Background()
+
+	id, err := store.Enqueue(ctx, queue.EnqueueOptions{
+		Kind:        "always_fails",
+		MaxAttempts: 2,
+	})
+	if err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+
+	job, err := store.Claim(ctx, "default", "w1")
+	if err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if job.ID != id {
+		t.Fatalf("claimed wrong job: got %d want %d", job.ID, id)
+	}
+	if job.Attempts != 1 {
+		t.Fatalf("attempts after first claim: got %d want 1", job.Attempts)
+	}
+
+	if err := store.Fail(ctx, job, errors.New("boom")); err != nil {
+		t.Fatalf("fail: %v", err)
+	}
+
+	var status, lastError string
+	var runAt time.Time
+	if err := pool.QueryRow(ctx,
+		`SELECT status, COALESCE(last_error,''), run_at FROM jobs WHERE id = $1`, id).
+		Scan(&status, &lastError, &runAt); err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if status != "pending" {
+		t.Errorf("after first fail: status = %q, want pending", status)
+	}
+	if lastError != "boom" {
+		t.Errorf("after first fail: last_error = %q, want boom", lastError)
+	}
+	if !runAt.After(time.Now()) {
+		t.Errorf("after first fail: run_at = %v, want future (backoff)", runAt)
+	}
+
+	// Rewind run_at so we can claim immediately without waiting on backoff.
+	if _, err := pool.Exec(ctx, `UPDATE jobs SET run_at = NOW() WHERE id = $1`, id); err != nil {
+		t.Fatalf("rewind: %v", err)
+	}
+
+	job, err = store.Claim(ctx, "default", "w1")
+	if err != nil {
+		t.Fatalf("claim2: %v", err)
+	}
+	if job.Attempts != 2 {
+		t.Fatalf("attempts after second claim: got %d want 2", job.Attempts)
+	}
+
+	if err := store.Fail(ctx, job, errors.New("boom2")); err != nil {
+		t.Fatalf("fail2: %v", err)
+	}
+
+	if err := pool.QueryRow(ctx,
+		`SELECT status, COALESCE(last_error,'') FROM jobs WHERE id = $1`, id).
+		Scan(&status, &lastError); err != nil {
+		t.Fatalf("query2: %v", err)
+	}
+	if status != "dead" {
+		t.Errorf("after final fail: status = %q, want dead", status)
+	}
+	if lastError != "boom2" {
+		t.Errorf("after final fail: last_error = %q, want boom2", lastError)
 	}
 }
