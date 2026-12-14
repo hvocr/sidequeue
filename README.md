@@ -63,6 +63,7 @@ text
 
 ## Guarantees
 
+- Transactional enqueue via `EnqueueTx` — commit or roll back atomically with your business data
 - At-least-once delivery (handlers should be idempotent)
 - Retries with exponential backoff + jitter
 - Dead-letter state for exhausted jobs
