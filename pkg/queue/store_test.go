@@ -193,3 +193,60 @@ func TestFailRetryThenDead(t *testing.T) {
 		t.Errorf("after final fail: last_error = %q, want boom2", lastError)
 	}
 }
+
+// TestEnqueueTxCommitAndRollback proves the headline claim: a job enqueued
+// inside a caller's transaction is committed with it, and rolled back with it.
+// If rollback left a job behind, "enqueue in the same transaction as your
+// business data" would be false.
+func TestEnqueueTxCommitAndRollback(t *testing.T) {
+	pool := testPool(t)
+	store := queue.NewStore(pool)
+	ctx := context.Background()
+
+	// Commit path: job must exist after commit.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	commitID, err := store.EnqueueTx(ctx, tx, queue.EnqueueOptions{
+		Kind:    "tx_commit",
+		Payload: map[string]any{"n": 1},
+	})
+	if err != nil {
+		t.Fatalf("enqueue in tx: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE id = $1`, commitID).Scan(&count); err != nil {
+		t.Fatalf("query after commit: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("after commit: job %d count = %d, want 1", commitID, count)
+	}
+
+	// Rollback path: job must NOT exist after rollback.
+	tx, err = pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin2: %v", err)
+	}
+	rollbackID, err := store.EnqueueTx(ctx, tx, queue.EnqueueOptions{
+		Kind:    "tx_rollback",
+		Payload: map[string]any{"n": 2},
+	})
+	if err != nil {
+		t.Fatalf("enqueue in tx2: %v", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE id = $1`, rollbackID).Scan(&count); err != nil {
+		t.Fatalf("query after rollback: %v", err)
+	}
+	if count != 0 {
+		t.Errorf("after rollback: job %d count = %d, want 0 (transactional enqueue broken)", rollbackID, count)
+	}
+}

@@ -37,7 +37,44 @@ type Job struct {
 	MaxAttempts int
 }
 
+// rowQuerier is satisfied by both *pgxpool.Pool and pgx.Tx. It captures the
+// single method Enqueue needs, letting the same code path run either on a
+// pool (auto-commit) or inside a caller-supplied transaction.
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// Enqueue adds a job using the store's connection pool. The insert commits
+// immediately. Use EnqueueTx if you need the job to be atomic with other
+// writes.
 func (s *Store) Enqueue(ctx context.Context, o EnqueueOptions) (int64, error) {
+	return enqueue(ctx, s.pool, o)
+}
+
+// EnqueueTx adds a job inside the caller's transaction. If the transaction
+// rolls back, the job is not enqueued — no row is created, no worker can
+// claim it. This is the "transactional enqueue" that lets you pair business
+// writes with job creation atomically:
+//
+//	tx, err := pool.Begin(ctx)
+//	if err != nil { return err }
+//	defer tx.Rollback(ctx)
+//
+//	_, err = tx.Exec(ctx, `INSERT INTO users (email) VALUES ($1)`, email)
+//	if err != nil { return err }
+//
+//	_, err = store.EnqueueTx(ctx, tx, queue.EnqueueOptions{
+//		Kind:    "send_welcome_email",
+//		Payload: map[string]any{"email": email},
+//	})
+//	if err != nil { return err }
+//
+//	return tx.Commit(ctx) // both the user and the job, or neither
+func (s *Store) EnqueueTx(ctx context.Context, tx pgx.Tx, o EnqueueOptions) (int64, error) {
+	return enqueue(ctx, tx, o)
+}
+
+func enqueue(ctx context.Context, q rowQuerier, o EnqueueOptions) (int64, error) {
 	if o.Queue == "" {
 		o.Queue = "default"
 	}
@@ -58,7 +95,7 @@ func (s *Store) Enqueue(ctx context.Context, o EnqueueOptions) (int64, error) {
 	}
 
 	var id int64
-	err = s.pool.QueryRow(ctx, `
+	err = q.QueryRow(ctx, `
 		INSERT INTO jobs (queue, kind, payload, priority, run_at, max_attempts, idempotency_key)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (queue, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
@@ -66,7 +103,7 @@ func (s *Store) Enqueue(ctx context.Context, o EnqueueOptions) (int64, error) {
 	`, o.Queue, o.Kind, payload, o.Priority, o.RunAt, o.MaxAttempts, idem).Scan(&id)
 
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = s.pool.QueryRow(ctx,
+		err = q.QueryRow(ctx,
 			`SELECT id FROM jobs WHERE queue = $1 AND idempotency_key = $2`,
 			o.Queue, o.IdempotencyKey).Scan(&id)
 	}
