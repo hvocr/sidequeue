@@ -250,3 +250,58 @@ func TestEnqueueTxCommitAndRollback(t *testing.T) {
 		t.Errorf("after rollback: job %d count = %d, want 0 (transactional enqueue broken)", rollbackID, count)
 	}
 }
+
+// TestRecoverStale verifies that a job stuck in 'running' (worker died mid-flight)
+// is reset to 'pending' once its lock is older than the visibility timeout,
+// while a freshly-locked job is left alone.
+func TestRecoverStale(t *testing.T) {
+	pool := testPool(t)
+	store := queue.NewStore(pool)
+	ctx := context.Background()
+
+	// Enqueue two jobs and claim them both, so both are 'running'.
+	for i := 0; i < 2; i++ {
+		if _, err := store.Enqueue(ctx, queue.EnqueueOptions{Kind: "stale_test"}); err != nil {
+			t.Fatalf("enqueue %d: %v", i, err)
+		}
+	}
+	oldJob, err := store.Claim(ctx, "default", "dead-worker")
+	if err != nil {
+		t.Fatalf("claim old: %v", err)
+	}
+	freshJob, err := store.Claim(ctx, "default", "alive-worker")
+	if err != nil {
+		t.Fatalf("claim fresh: %v", err)
+	}
+
+	// Backdate the old job's lock so it looks like a dead worker from 10 min ago.
+	if _, err := pool.Exec(ctx,
+		`UPDATE jobs SET locked_at = NOW() - interval '10 minutes' WHERE id = $1`,
+		oldJob.ID); err != nil {
+		t.Fatalf("backdate: %v", err)
+	}
+
+	// Sweep with a 2-minute visibility timeout: old job (10m) must recover,
+	// fresh job (0m) must be untouched.
+	n, err := store.RecoverStale(ctx, 2*time.Minute)
+	if err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("recovered %d jobs, want 1", n)
+	}
+
+	var oldStatus, freshStatus string
+	if err := pool.QueryRow(ctx, `SELECT status FROM jobs WHERE id = $1`, oldJob.ID).Scan(&oldStatus); err != nil {
+		t.Fatalf("query old: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT status FROM jobs WHERE id = $1`, freshJob.ID).Scan(&freshStatus); err != nil {
+		t.Fatalf("query fresh: %v", err)
+	}
+	if oldStatus != "pending" {
+		t.Errorf("old job status = %q, want pending", oldStatus)
+	}
+	if freshStatus != "running" {
+		t.Errorf("fresh job status = %q, want running (should not be swept)", freshStatus)
+	}
+}
